@@ -645,6 +645,48 @@ main{padding:18px 15px;}
     </div>
 
     <div id="gerMainContent">
+      
+<!-- MA STATION : PLANNING MENSUEL -->
+<section id="shiftPlanningSection" class="card">
+  <h3>📅 Planning mensuel des pompistes</h3>
+
+  <p style="font-size:12px;color:var(--muted);line-height:1.5">
+    Consultez les plannings de la station et préparez la planification
+    des quarts de travail.
+  </p>
+
+  <div class="field">
+    <label for="shiftPlanningMonth">Mois du planning</label>
+    <input
+      id="shiftPlanningMonth"
+      type="month"
+      onchange="loadShiftPlanning()"
+    >
+  </div>
+
+  <button
+    type="button"
+    class="btn big-action"
+    onclick="loadShiftPlanning()"
+  >
+    🔄 CHARGER LE PLANNING
+  </button>
+
+  <div
+    id="shiftPlanningMessage"
+    class="success"
+    role="status"
+    aria-live="polite"
+  ></div>
+
+  <div id="shiftPlanningList" class="list" style="margin-top:12px">
+    <div class="empty">
+      Sélectionnez un mois, puis chargez le planning.
+    </div>
+  </div>
+</section>
+<!-- FIN DU PLANNING MENSUEL -->
+      
     <div class="section-title"><h3>📊 Tableau de bord</h3><span id="gerDashboardDate"></span></div>
 
     <div class="card">

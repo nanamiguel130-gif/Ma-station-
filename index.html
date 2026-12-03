@@ -164,20 +164,53 @@ main{padding:18px 15px;}
     </div>
 
     <!-- ÉTAPE : CODE PIN -->
-    <div id="authStagePin" class="auth-stage hidden">
-      <button class="back-link" onclick="showAuthStage('staff-list')">← Retour</button>
-      <div style="text-align:center">
-        <div id="pinAvatar" style="width:64px;height:64px;border-radius:50%;background:var(--card2);display:grid;place-items:center;margin:0 auto 10px;font-size:24px;font-weight:900;color:var(--accent2)"></div>
-        <h2 id="pinStaffName" style="margin:0">Nom</h2>
-        <p id="pinStaffRole" style="color:var(--muted);font-size:12px;margin:4px 0 0">Rôle</p>
-      </div>
-      <div class="field" style="margin-top:18px">
-        <label>Code PIN (4 chiffres)</label>
-        <input id="pinInput" type="password" inputmode="numeric" maxlength="4" placeholder="••••" style="text-align:center;font-size:26px;letter-spacing:10px">
-      </div>
-      <div id="pinError" class="notice hidden"></div>
-      <button class="btn big-action" onclick="submitPinLogin()">Confirmer</button>
+<div id="authStagePin" class="auth-stage hidden">
+  <button class="back-link" onclick="showAuthStage('staff-list')">
+    ← Retour
+  </button>
+
+  <div style="text-align:center">
+    <div id="pinAvatar"
+      style="width:64px;height:64px;border-radius:50%;background:var(--card2);display:grid;place-items:center;margin:0 auto 10px;font-size:24px;font-weight:900;color:var(--accent2)">
     </div>
+
+    <h2 id="pinStaffName" style="margin:0">Nom</h2>
+
+    <p id="pinStaffRole"
+      style="color:var(--muted);font-size:12px;margin:4px 0 0">
+      Rôle
+    </p>
+  </div>
+
+  <div class="field" style="margin-top:18px">
+    <label for="pinInput">Code PIN (4 chiffres)</label>
+
+    <input
+      id="pinInput"
+      type="password"
+      inputmode="numeric"
+      pattern="[0-9]{4}"
+      maxlength="4"
+      autocomplete="off"
+      autocapitalize="off"
+      spellcheck="false"
+      placeholder="••••"
+      aria-label="Code PIN à quatre chiffres"
+      oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,4)"
+      onkeydown="if(event.key==='Enter') submitPinLogin()"
+      style="text-align:center;font-size:26px;letter-spacing:10px"
+    >
+  </div>
+
+  <div id="pinError" class="notice hidden"></div>
+
+  <button
+    type="button"
+    class="btn big-action"
+    onclick="submitPinLogin()">
+    Confirmer
+  </button>
+</div>
 
     <!-- ÉTAPE : ANCIEN FORMULAIRE EMAIL / MOT DE PASSE (secours) -->
     <div id="authStageOld" class="auth-stage hidden">

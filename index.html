@@ -562,6 +562,81 @@ select:focus-visible {
   }
   }
   
+/* MA STATION - DESIGN PROFESSIONNEL GERANT */
+
+.gerant-welcome {
+  background: linear-gradient(120deg, #0d3b78, #1769e0);
+  color: white;
+  padding: 25px;
+  border-radius: 18px;
+  margin: 15px 0;
+  box-shadow: 0 10px 25px rgba(13,59,120,.18);
+}
+
+.gerant-welcome h2 {
+  color: white;
+  font-size: 25px;
+  margin: 8px 0;
+}
+
+.gerant-welcome p {
+  color: #e5efff;
+  font-size: 13px;
+}
+
+.gerant-nav {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 10px;
+  margin: 15px 0 20px;
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+}
+
+.gerant-nav button {
+  flex: 0 0 auto;
+  padding: 12px 16px;
+  border: none;
+  border-radius: 10px;
+  background: #f1f5fb;
+  color: #355070;
+  font-weight: bold;
+}
+
+.gerant-nav button.active {
+  background: #1769e0;
+  color: white;
+}
+
+.ger-section > .card {
+  border: 1px solid #e3eaf4;
+  border-radius: 15px;
+  box-shadow: 0 5px 20px rgba(20,45,85,.06);
+}
+
+@media(max-width:600px) {
+  .gerant-welcome {
+    padding: 18px;
+  }
+
+  .gerant-welcome h2 {
+    font-size: 21px;
+  }
+
+  .gerant-nav {
+    position: sticky;
+    top: 60px;
+    z-index: 20;
+  }
+
+  .gerant-nav button {
+    font-size: 11px;
+    padding: 10px 12px;
+  }
+  }
+  
 </style>
 </head>
 <body>

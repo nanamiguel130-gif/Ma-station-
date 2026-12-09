@@ -2279,3 +2279,641 @@ async function updateIncidentStatus(id, statut){
 // ============================================================
 // RAPPORT DU JOUR (station entière) + partage WhatsApp
 // ============================================================
+
+let lastStationReport = null;
+
+async function generateStationReport(){
+  const dateInput = document.getElementById('reportDate');
+  if(dateInput && !dateInput.value) dateInput.value = todayDate();
+  const dateStr = dateInput?.value || todayDate();
+
+  const box = document.getElementById('stationReportBox');
+  const shareBtn = document.getElementById('reportShareBtn');
+  if(box) box.innerHTML = '<div class="empty">Calcul en cours…</div>';
+
+  try{
+    const { data: pompistes, error } = await sb.from('profiles')
+      .select('id,full_name')
+      .eq('station_name', profileInfo.station_name)
+      .eq('role', 'pompiste');
+    if(error) throw error;
+
+    const list = pompistes || [];
+    const rep = {
+      dateStr, station: profileInfo.station_name, gerant: profileInfo.full_name || '',
+      pompistes: list.length, services: 0, ouverts: 0, clotures: 0, valides: 0,
+      ca: 0, carburants: 0, gaz: 0, recu: 0, depenses: 0, credits: 0,
+      pay: {}, parQuart: {}, parProduitCarburant: {}, parProduitGaz: {}
+    };
+    VTYPES.forEach(v => { rep.pay[v.key] = 0; });
+
+    for(const p of list){
+      const { data: row } = await sb.from('shifts').select('data').eq('user_id', p.id).eq('shift_date', dateStr).maybeSingle();
+      const d = row && row.data;
+      if(!d || !d.status || d.status === 'none') continue;
+
+      rep.services++;
+      if(d.status === 'open') rep.ouverts++;
+      else if(d.status === 'closed') rep.clotures++;
+      else if(d.status === 'validated') rep.valides++;
+
+      const t = shiftTotals(d);
+      rep.ca += t.totalCA;
+      rep.carburants += t.fuelSales.reduce((s, f) => s + f.montant, 0);
+      rep.gaz += t.gazSales.reduce((s, g) => s + g.montant, 0);
+
+      t.fuelSales.forEach(f => {
+        const key = f.label.replace(/\s*\d+$/, '').trim(); // "Super 1" -> "Super"
+        if(!rep.parProduitCarburant[key]) rep.parProduitCarburant[key] = { qty:0, montant:0 };
+        rep.parProduitCarburant[key].qty += f.qty;
+        rep.parProduitCarburant[key].montant += f.montant;
+      });
+      t.gazSales.forEach(g => {
+        if(!rep.parProduitGaz[g.label]) rep.parProduitGaz[g.label] = { montant:0 };
+        rep.parProduitGaz[g.label].montant += g.montant;
+      });
+      rep.recu += t.totalRecu;
+      rep.depenses += t.totalDepenses;
+      rep.credits += t.totalCredits;
+      VTYPES.forEach(v => { rep.pay[v.key] += num(t.pay[v.key]); });
+
+      const qLabel = d.quartLabel || 'Sans quart';
+      if(!rep.parQuart[qLabel]) rep.parQuart[qLabel] = { ca:0, recu:0, ecart:0, services:0 };
+      rep.parQuart[qLabel].ca += t.totalCA;
+      rep.parQuart[qLabel].recu += t.totalRecu;
+      rep.parQuart[qLabel].ecart += t.ecart;
+      rep.parQuart[qLabel].services++;
+    }
+
+    rep.ecart = rep.recu + rep.depenses + rep.credits - rep.ca;
+    lastStationReport = rep;
+
+    const dObj = new Date(dateStr + 'T00:00:00');
+    const dateLabel = dObj.toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long', year:'numeric' });
+
+    const quartRows = Object.entries(rep.parQuart).map(([label, q]) => `
+      <div class="row"><span>${escapeHtml(label)} (${q.services})</span><span>CA ${fmt(q.ca)} · écart ${q.ecart > 0 ? '+' : ''}${fmt(q.ecart)}</span></div>
+    `).join('');
+
+    const payRows = VTYPES.filter(v => rep.pay[v.key] > 0).map(v => `
+      <div class="row"><span>${v.ic} ${escapeHtml(v.label)}</span><span>${fmt(rep.pay[v.key])} F</span></div>
+    `).join('');
+
+    const carburantRows = Object.entries(rep.parProduitCarburant).map(([label, c]) => `
+      <div class="row"><span>${escapeHtml(label)} <span style="color:var(--muted)">— ${c.qty.toFixed(1)} L</span></span><span>${fmt(c.montant)} F</span></div>
+    `).join('');
+
+    const gazRows = Object.entries(rep.parProduitGaz).map(([label, g]) => `
+      <div class="row"><span>${escapeHtml(label)}</span><span>${fmt(g.montant)} F</span></div>
+    `).join('');
+
+    if(box){
+      box.innerHTML = `
+        <div class="row"><span>Date</span><span>${escapeHtml(dateLabel)}</span></div>
+        <div class="row"><span>Services (ouverts / clôturés / validés)</span><span>${rep.services} (${rep.ouverts} / ${rep.clotures} / ${rep.valides})</span></div>
+        ${carburantRows ? '<div class="row"><span><b>Carburants</b></span><span></span></div>' + carburantRows : ''}
+        <div class="row"><span>Total carburants</span><span>${fmt(rep.carburants)} F</span></div>
+        ${gazRows ? '<div class="row"><span><b>Gaz</b></span><span></span></div>' + gazRows : ''}
+        <div class="row"><span>Total gaz</span><span>${fmt(rep.gaz)} F</span></div>
+        <div class="row total"><span>Chiffre d'affaires</span><span>${fmt(rep.ca)} F</span></div>
+        <div class="row"><span><b>Versements</b></span><span></span></div>
+        ${payRows}
+        <div class="row total"><span>Total versements</span><span>${fmt(rep.recu)} F</span></div>
+        <div class="row"><span>Dépenses</span><span>${fmt(rep.depenses)} F</span></div>
+        <div class="row"><span>Crédits</span><span>${fmt(rep.credits)} F</span></div>
+        <div class="row total"><span>Écart</span><span style="color:${rep.ecart < 0 ? 'var(--bad)' : 'var(--good)'}">${rep.ecart > 0 ? '+' : ''}${fmt(rep.ecart)} F</span></div>
+        ${quartRows ? '<div class="row"><span><b>Par quart</b></span><span></span></div>' + quartRows : ''}
+      `;
+    }
+    if(shareBtn) shareBtn.classList.toggle('hidden', rep.services === 0);
+  }catch(e){
+    if(box) box.innerHTML = '<div class="empty">Erreur : ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+function shareStationReportWhatsApp(){
+  const r = lastStationReport;
+  if(!r) return;
+
+  const dObj = new Date(r.dateStr + 'T00:00:00');
+  const dateLabel = dObj.toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long', year:'numeric' });
+
+  let msg = `*MA STATION — RAPPORT JOURNALIER*\n\n`;
+  msg += `Station : ${r.station}\nDate : ${dateLabel}\n\n`;
+  msg += `Services : ${r.services} (${r.ouverts} en cours, ${r.clotures} clôturés, ${r.valides} validés)\n\n`;
+
+  const carburantEntries = Object.entries(r.parProduitCarburant || {});
+  if(carburantEntries.length){
+    msg += `*Carburants*\n`;
+    carburantEntries.forEach(([label, c]) => { msg += `• ${label} : ${c.qty.toFixed(1)} L — ${fmt(c.montant)} F\n`; });
+  }
+  msg += `Total carburants : ${fmt(r.carburants)} F\n\n`;
+
+  const gazEntries = Object.entries(r.parProduitGaz || {});
+  if(gazEntries.length){
+    msg += `*Gaz*\n`;
+    gazEntries.forEach(([label, g]) => { msg += `• ${label} : ${fmt(g.montant)} F\n`; });
+  }
+  msg += `Total gaz : ${fmt(r.gaz)} F\n`;
+  msg += `*CA : ${fmt(r.ca)} F*\n\n`;
+
+  msg += `*Versements : ${fmt(r.recu)} F*\n`;
+  VTYPES.filter(v => r.pay[v.key] > 0).forEach(v => { msg += `• ${v.label} : ${fmt(r.pay[v.key])} F\n`; });
+
+  msg += `\nDépenses : ${fmt(r.depenses)} F\nCrédits : ${fmt(r.credits)} F\n`;
+  msg += `*Écart : ${r.ecart > 0 ? '+' : ''}${fmt(r.ecart)} F* ${r.ecart < 0 ? '(manquant)' : r.ecart > 0 ? '(excédent)' : '(caisse juste)'}\n`;
+
+  const quarts = Object.entries(r.parQuart);
+  if(quarts.length){
+    msg += `\n*Par quart*\n`;
+    quarts.forEach(([label, q]) => {
+      msg += `• ${label} : CA ${fmt(q.ca)} F · écart ${q.ecart > 0 ? '+' : ''}${fmt(q.ecart)} F\n`;
+    });
+  }
+
+  if(r.gerant) msg += `\nGérant : ${r.gerant}`;
+
+  window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
+}
+
+function setGerantPanel(panel){
+  const target = ['settings','performance'].includes(panel) ? panel : 'dashboard';
+  document.querySelectorAll('#gerMainContent [data-ger-panel]').forEach(section => {
+    section.classList.toggle('hidden', section.getAttribute('data-ger-panel') !== target);
+  });
+  document.querySelectorAll('#gerMainContent [data-ger-tab]').forEach(button => {
+    button.classList.toggle('active', button.getAttribute('data-ger-tab') === target);
+  });
+  if(target === 'dashboard') loadGerantDashboard();
+  if(target === 'performance') loadGerantPerformance();
+  if(target === 'settings'){
+    if(typeof loadShiftPlanning === 'function'){
+      const month = document.getElementById('shiftPlanningMonth');
+      if(month && !month.value){
+        const d = new Date();
+        month.value = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+      }
+    }
+  }
+  scrollToTop();
+}
+
+function gerantSetText(id, value){
+  const el = document.getElementById(id);
+  if(el) el.textContent = value;
+}
+
+function gerantDateLabel(dateStr){
+  return new Date(dateStr + 'T00:00:00').toLocaleDateString('fr-FR', { day:'2-digit', month:'short' });
+}
+
+async function loadGerantDashboard(){
+  const dateEl = document.getElementById('gerDashboardDate');
+  const dateTop = document.getElementById('gerDashboardDateTop');
+  const today = todayDate();
+  const todayLabel = new Date().toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long' });
+  if(dateEl) dateEl.textContent = todayLabel;
+  if(dateTop) dateTop.textContent = todayLabel;
+
+  try{
+    const { data: pompistes, error } = await sb.from('profiles')
+      .select('id,full_name,role')
+      .eq('station_name', profileInfo.station_name)
+      .eq('role', 'pompiste');
+    if(error) throw error;
+
+    const list = pompistes || [];
+    const ids = list.map(p => p.id).filter(Boolean);
+    let shiftRows = [];
+    if(ids.length){
+      const { data, error: shiftsError } = await sb.from('shifts')
+        .select('user_id,shift_date,data')
+        .in('user_id', ids)
+        .order('shift_date', { ascending:true });
+      if(shiftsError) throw shiftsError;
+      shiftRows = data || [];
+    }
+
+    const activeRows = shiftRows.filter(row => row.data && row.data.status && row.data.status !== 'none');
+    const todayRows = activeRows.filter(row => row.shift_date === today);
+    let totalCA = 0, totalRecu = 0, totalDepenses = 0, totalCreditsToday = 0;
+    let enService = 0, clotures = 0, valides = 0;
+    const creditByClient = new Map();
+    let totalCreditsAll = 0;
+
+    activeRows.forEach(row => {
+      const credits = Array.isArray(row.data.clientCredits) ? row.data.clientCredits : [];
+      credits.forEach(c => {
+        const amount = num(c.montant);
+        if(amount <= 0) return;
+        totalCreditsAll += amount;
+        const name = String(c.client || 'Client non renseigné').trim() || 'Client non renseigné';
+        const key = name.toLocaleLowerCase('fr-FR');
+        const current = creditByClient.get(key) || { name, amount:0, count:0 };
+        current.amount += amount;
+        current.count += 1;
+        creditByClient.set(key, current);
+      });
+    });
+
+    todayRows.forEach(row => {
+      const t = shiftTotals(row.data);
+      totalCA += t.totalCA;
+      totalRecu += t.totalRecu;
+      totalDepenses += t.totalDepenses;
+      totalCreditsToday += t.totalCredits;
+    });
+
+    // Le quart de nuit peut avoir commencé la veille : conserver la même
+    // logique de détection que le reste de l'application pour les statuts.
+    list.forEach(person => {
+      const personRows = shiftRows.filter(r => r.user_id === person.id &&
+        (r.shift_date === today || r.shift_date === yesterdayDate()));
+      const current = personRows.find(r => r.data && r.data.status === 'open') ||
+        personRows.slice().sort((a,b) => b.shift_date.localeCompare(a.shift_date))[0];
+      const status = current?.data?.status;
+      if(status === 'open') enService++;
+      else if(status === 'closed') clotures++;
+      else if(status === 'validated') valides++;
+    });
+
+    const ecartGlobal = totalRecu + totalDepenses + totalCreditsToday - totalCA;
+    const creditClients = [...creditByClient.values()].sort((a,b) => b.amount-a.amount);
+    const creditDebtors = creditClients.length;
+
+    gerantSetText('dashPompistesCount', list.length);
+    gerantSetText('dashEnService', enService);
+    gerantSetText('dashClotures', clotures);
+    gerantSetText('dashValides', valides);
+    gerantSetText('dashRevenueToday', fmt(totalCA) + ' F');
+    gerantSetText('dashExpensesToday', fmt(totalDepenses) + ' F');
+    gerantSetText('dashCreditToday', fmt(totalCreditsToday) + ' F');
+    gerantSetText('dashCreditOutstanding', fmt(totalCreditsAll) + ' F');
+    gerantSetText('dashCreditGranted', fmt(totalCreditsAll) + ' FCFA');
+    gerantSetText('dashCreditPaid', 'Non suivi');
+    gerantSetText('dashCreditBalance', fmt(totalCreditsAll) + ' FCFA');
+    gerantSetText('dashCreditDebtors', creditDebtors);
+
+    const sitBox = document.getElementById('dashSituationBox');
+    if(sitBox){
+      sitBox.innerHTML = `
+        <div class="row"><span>Chiffre d'affaires du jour</span><span>${fmt(totalCA)} F</span></div>
+        <div class="row"><span>Total encaissé</span><span>${fmt(totalRecu)} F</span></div>
+        <div class="row"><span>Total dépenses</span><span>${fmt(totalDepenses)} F</span></div>
+        <div class="row"><span>Total crédits enregistrés aujourd'hui</span><span>${fmt(totalCreditsToday)} F</span></div>
+        <div class="row total"><span>Écart global</span><span style="color:${ecartGlobal < 0 ? 'var(--bad)' : 'var(--good)'}">${ecartGlobal > 0 ? '+' : ''}${fmt(ecartGlobal)} F</span></div>
+      `;
+    }
+
+    const dueBox = document.getElementById('dashCreditDueSummary');
+    if(dueBox){
+      dueBox.innerHTML = '<div class="empty">Les dates d’échéance et les remboursements ne sont pas encore enregistrés dans les données actuelles.</div>';
+    }
+    const clientsBox = document.getElementById('dashCreditTopClients');
+    if(clientsBox){
+      clientsBox.innerHTML = creditClients.length ? creditClients.slice(0,5).map(c => `
+        <div class="row"><span>${escapeHtml(c.name)} <small>(${c.count} crédit(s))</small></span><strong>${fmt(c.amount)} F</strong></div>
+      `).join('') : '<div class="empty">Aucune vente à crédit enregistrée.</div>';
+    }
+
+    // Graphique des ventes sur les 7 derniers jours, à partir des quarts enregistrés.
+    const chart = document.getElementById('gerRevenueChart');
+    if(chart){
+      const daily = [];
+      for(let offset=6; offset>=0; offset--){
+        const d = new Date(); d.setDate(d.getDate()-offset);
+        const key = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+        const amount = shiftRows.filter(r => r.shift_date === key && r.data && r.data.status !== 'none')
+          .reduce((sum,r) => sum + shiftTotals(r.data).totalCA, 0);
+        daily.push({ key, label:gerantDateLabel(key), amount });
+      }
+      const max = Math.max(1, ...daily.map(d => d.amount));
+      chart.innerHTML = `<div class="chart-bars" aria-label="Chiffre d'affaires des sept derniers jours">${daily.map(d => `<i title="${escapeHtml(d.label)} : ${fmt(d.amount)} F" style="height:${Math.max(4, d.amount/max*100)}%"></i>`).join('')}</div><div class="gerant-chart-labels">${daily.map(d => `<span>${escapeHtml(d.label)}</span>`).join('')}</div><p>Chiffre d’affaires enregistré · 7 derniers jours</p>`;
+    }
+
+    const serviceBox = document.getElementById('gerServicePerformance');
+    if(serviceBox){
+      serviceBox.innerHTML = `<div class="row"><span>Piste — ventes des pompistes</span><strong>${fmt(totalCA)} F</strong></div><small>Les autres services apparaîtront ici lorsqu’ils enregistreront leurs opérations dans Ma Station.</small>`;
+    }
+
+    const staffBox = document.getElementById('gerStaffOverview');
+    if(staffBox){
+      staffBox.innerHTML = `<div class="row"><span>Pompistes enregistrés</span><strong>${list.length}</strong></div><div class="row"><span>En service aujourd’hui</span><strong>${enService}</strong></div><div class="row"><span>Services clôturés</span><strong>${clotures}</strong></div><div class="row"><span>Services validés</span><strong>${valides}</strong></div>`;
+    }
+
+    const alertsBox = document.getElementById('gerAlertsOverview');
+    if(alertsBox){
+      const openCount = todayRows.filter(r => r.data.status === 'open').length;
+      const gaps = todayRows.map(r => ({name:list.find(p=>p.id===r.user_id)?.full_name || 'Pompiste', total:shiftTotals(r.data)}))
+        .filter(x => x.total.ecart < 0);
+      alertsBox.innerHTML = `<div class="row"><span>Services encore ouverts</span><strong>${openCount}</strong></div><div class="row"><span>Écarts négatifs à vérifier</span><strong>${gaps.length}</strong></div>${gaps.slice(0,4).map(g=>`<div class="row"><span>${escapeHtml(g.name)}</span><strong style="color:var(--bad)">${fmt(g.total.ecart)} F</strong></div>`).join('') || '<small>Aucun écart négatif détecté dans les services du jour.</small>'}`;
+    }
+
+    const stockBox = document.getElementById('gerStockOverview');
+    if(stockBox){
+      stockBox.innerHTML = '<div class="empty">Le suivi détaillé des stocks et des cuves nécessite le module de stock et ses mouvements. Aucune quantité n’est estimée ici.</div>';
+    }
+
+    const periodBox = document.getElementById('gerPeriodComparison');
+    if(periodBox){
+      const now = new Date();
+      const getKey = delta => { const d=new Date(now); d.setDate(d.getDate()-delta); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+      const last7 = shiftRows.filter(r=>r.shift_date>=getKey(6) && r.shift_date<=today).reduce((s,r)=>s+(r.data&&r.data.status!=='none'?shiftTotals(r.data).totalCA:0),0);
+      const prev7 = shiftRows.filter(r=>r.shift_date>=getKey(13) && r.shift_date<getKey(6)).reduce((s,r)=>s+(r.data&&r.data.status!=='none'?shiftTotals(r.data).totalCA:0),0);
+      const diff = last7-prev7;
+      const pct = prev7>0 ? (diff/prev7*100) : null;
+      periodBox.innerHTML = `<div class="row"><span>7 derniers jours</span><strong>${fmt(last7)} F</strong></div><div class="row"><span>7 jours précédents</span><strong>${fmt(prev7)} F</strong></div><div class="row"><span>Évolution</span><strong style="color:${diff>=0?'var(--good)':'var(--bad)'}">${diff>0?'+':''}${fmt(diff)} F${pct===null?'':` (${pct>0?'+':''}${pct.toFixed(1)}%)`}</strong></div>`;
+    }
+  }catch(e){
+    console.warn('Tableau de bord gérant indisponible :', e.message);
+    const clientsBox = document.getElementById('dashCreditTopClients');
+    if(clientsBox) clientsBox.innerHTML = '<div class="empty">Impossible de charger les crédits. Vérifiez les droits d’accès Supabase.</div>';
+  }
+}
+
+
+// ============================================================
+// PERFORMANCES — lecture des classements enregistrés dans Supabase
+// Les droits de périmètre sont appliqués côté serveur (RLS/RPC).
+// Cette interface ne fabrique aucun score et ne génère pas de classement.
+// ============================================================
+
+const performanceCache = { gerant: [], supervisor: [] };
+
+function performancePeriodLabel(period, dateValue){
+  const date = new Date((dateValue || todayDate()) + 'T12:00:00');
+  if(period === 'daily') return date.toLocaleDateString('fr-FR');
+  if(period === 'weekly'){
+    const start = new Date(date);
+    const day = (start.getDay() + 6) % 7;
+    start.setDate(start.getDate() - day);
+    const end = new Date(start); end.setDate(end.getDate() + 6);
+    return `${start.toLocaleDateString('fr-FR')} – ${end.toLocaleDateString('fr-FR')}`;
+  }
+  return date.toLocaleDateString('fr-FR', { month:'long', year:'numeric' });
+}
+
+function performanceDomainLabel(domain){
+  return ({piste:'Piste', boutique:'Boutique', croissanterie:'Croissanterie', baies:'Baies', station:'Station'})[domain] || domain || 'Domaine non renseigné';
+}
+
+function performancePositionLabel(row){
+  return row.position_code || row.staff_role || 'Fonction non précisée';
+}
+
+function performanceNumber(value, suffix=''){
+  if(value === null || value === undefined || value === '') return '—';
+  const n = Number(value);
+  return Number.isFinite(n) ? `${fmt(n)}${suffix}` : '—';
+}
+
+function performanceMetricSummary(row){
+  const bits = [];
+  if(row.sales_total !== null && row.sales_total !== undefined) bits.push(`Ventes : ${performanceNumber(row.sales_total, ' F')}`);
+  if(row.transactions_count !== null && row.transactions_count !== undefined) bits.push(`Transactions : ${performanceNumber(row.transactions_count)}`);
+  if(row.customers_served !== null && row.customers_served !== undefined) bits.push(`Clients servis : ${performanceNumber(row.customers_served)}`);
+  if(row.quality_rating !== null && row.quality_rating !== undefined) bits.push(`Qualité : ${performanceNumber(row.quality_rating)}`);
+  return bits.length ? bits.join(' · ') : 'Indicateurs détaillés non renseignés';
+}
+
+function renderPerformanceResults(rows, rankingId, filesId, options={}){
+  const rankingBox = document.getElementById(rankingId);
+  const filesBox = document.getElementById(filesId);
+  if(!rankingBox || !filesBox) return;
+
+  if(!rows.length){
+    rankingBox.innerHTML = '<div class="empty">Aucun classement enregistré pour cette période et ce périmètre. Les données historiques sont conservées ; aucun résultat fictif n’est affiché.</div>';
+    filesBox.innerHTML = '<div class="empty">Aucun dossier de performance disponible pour les critères sélectionnés.</div>';
+    return;
+  }
+
+  const groups = new Map();
+  rows.forEach(row => {
+    const key = `${row.domain || ''}::${performancePositionLabel(row)}`;
+    if(!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  });
+
+  rankingBox.innerHTML = [...groups.entries()].map(([key, group]) => {
+    const [domain] = key.split('::');
+    group.sort((a,b) => (a.rank ?? 999999) - (b.rank ?? 999999));
+    return `<section class="performance-ranking-group" style="margin:12px 0;padding:12px;border:1px solid var(--line,#e5e7eb);border-radius:12px">
+      <h4 style="margin:0 0 8px">${escapeHtml(performanceDomainLabel(domain))} — ${escapeHtml(performancePositionLabel(group[0]))}</h4>
+      ${group.map(row => `<div class="list-item" style="gap:10px">
+        <span class="ic" style="font-weight:800">#${row.rank == null ? '—' : escapeHtml(row.rank)}</span>
+        <div class="info"><div class="t">${escapeHtml(row.staff_name || 'Employé')}</div><div class="s">${escapeHtml(performanceMetricSummary(row))}</div></div>
+        <strong class="amt">${row.score == null ? '—' : escapeHtml(performanceNumber(row.score))}</strong>
+      </div>`).join('')}
+    </section>`;
+  }).join('');
+
+  filesBox.innerHTML = rows.map(row => `<article class="list-item" style="align-items:flex-start">
+    <span class="ic">👤</span>
+    <div class="info">
+      <div class="t">${escapeHtml(row.staff_name || 'Employé')}</div>
+      <div class="s">${escapeHtml(performanceDomainLabel(row.domain))} · ${escapeHtml(performancePositionLabel(row))} · Rang ${row.rank == null ? '—' : escapeHtml(row.rank)}</div>
+      <div class="s">${escapeHtml(performanceMetricSummary(row))}</div>
+      ${row.score == null ? '' : `<div class="s">Indicateur de classement enregistré : ${escapeHtml(performanceNumber(row.score))}</div>`}
+    </div>
+  </article>`).join('');
+}
+
+function bindPerformanceFilters(){
+  const bindings = [
+    ['gerPerfPeriod','change',loadGerantPerformance],
+    ['gerPerfDomain','change',loadGerantPerformance],
+    ['gerPerfDate','change',loadGerantPerformance],
+    ['gerPerfPosition','change',() => renderPerformanceResults(
+      filterGerantPerformanceRows(performanceCache.gerant),
+      'gerPerformanceRankingList','gerPerformanceStaffFiles'
+    )],
+    ['supPerfPeriod','change',loadSupervisorPerformance],
+    ['supPerfDate','change',loadSupervisorPerformance]
+  ];
+  bindings.forEach(([id,event,callback]) => {
+    const el = document.getElementById(id);
+    if(el && !el.dataset.performanceBound){
+      el.addEventListener(event, callback);
+      el.dataset.performanceBound = '1';
+    }
+  });
+}
+
+function filterGerantPerformanceRows(rows){
+  const position = document.getElementById('gerPerfPosition')?.value || '';
+  return position ? rows.filter(row => performancePositionLabel(row) === position) : rows;
+}
+
+async function fetchPerformanceRankings({periodId, dateId, domainId, cacheKey, rankingId, filesId, staffCountId, rankingCountId, periodLabelId, updatedAtId}){
+  const period = document.getElementById(periodId)?.value || 'monthly';
+  const dateValue = document.getElementById(dateId)?.value || todayDate();
+  const domain = domainId ? (document.getElementById(domainId)?.value || null) : null;
+  const rankingBox = document.getElementById(rankingId);
+  const filesBox = document.getElementById(filesId);
+
+  if(rankingBox) rankingBox.innerHTML = '<div class="empty">Chargement des classements sécurisés…</div>';
+  if(filesBox) filesBox.innerHTML = '<div class="empty">Chargement…</div>';
+
+  if(!profileInfo.station_id){
+    const message = 'Aucune station_id n’est associée à votre profil. Le classement ne peut pas être demandé sans identifiant fiable de station. Faites vérifier le rattachement du profil à la station.';
+    if(rankingBox) rankingBox.innerHTML = `<div class="empty">${escapeHtml(message)}</div>`;
+    if(filesBox) filesBox.innerHTML = '<div class="empty">Dossier indisponible tant que le rattachement station n’est pas configuré.</div>';
+    return [];
+  }
+
+  try{
+    const { data, error } = await sb.rpc('get_performance_rankings', {
+      p_station_id: profileInfo.station_id,
+      p_domain: domain,
+      p_period: period,
+      p_period_date: dateValue
+    });
+    if(error) throw error;
+
+    const rows = Array.isArray(data) ? data : [];
+    performanceCache[cacheKey] = rows;
+
+    if(staffCountId) {
+      const count = new Set(rows.map(row => row.staff_id).filter(Boolean)).size;
+      const el = document.getElementById(staffCountId);
+      if(el) el.textContent = count;
+    }
+    if(rankingCountId) {
+      const el = document.getElementById(rankingCountId);
+      if(el) el.textContent = rows.length;
+    }
+    if(periodLabelId) {
+      const el = document.getElementById(periodLabelId);
+      if(el) el.textContent = performancePeriodLabel(period, dateValue);
+    }
+    if(updatedAtId) {
+      const el = document.getElementById(updatedAtId);
+      if(el) el.textContent = new Date().toLocaleTimeString('fr-FR', {hour:'2-digit',minute:'2-digit'});
+    }
+    return rows;
+  }catch(error){
+    console.error('Lecture des performances impossible :', error);
+    const message = `Impossible de charger les performances : ${error.message || 'erreur inconnue'}. Vérifiez les droits de lecture et la disponibilité de la fonction sécurisée.`;
+    if(rankingBox) rankingBox.innerHTML = `<div class="empty">${escapeHtml(message)}</div>`;
+    if(filesBox) filesBox.innerHTML = '<div class="empty">Les dossiers individuels sont indisponibles pour le moment.</div>';
+    return [];
+  }
+}
+
+async function loadGerantPerformance(){
+  bindPerformanceFilters();
+  const rows = await fetchPerformanceRankings({
+    periodId:'gerPerfPeriod', dateId:'gerPerfDate', domainId:'gerPerfDomain',
+    cacheKey:'gerant', rankingId:'gerPerformanceRankingList',
+    filesId:'gerPerformanceStaffFiles', staffCountId:'gerPerfStaffCount',
+    rankingCountId:'gerPerfRankingCount', periodLabelId:'gerPerfPeriodLabel',
+    updatedAtId:'gerPerfUpdatedAt'
+  });
+  const positionSelect = document.getElementById('gerPerfPosition');
+  if(positionSelect){
+    const current = positionSelect.value;
+    const positions = [...new Set(rows.map(performancePositionLabel).filter(Boolean))].sort();
+    positionSelect.innerHTML = '<option value="">Tous les postes équivalents</option>' +
+      positions.map(position => `<option value="${escapeHtml(position)}">${escapeHtml(position)}</option>`).join('');
+    if(positions.includes(current)) positionSelect.value = current;
+  }
+  renderPerformanceResults(filterGerantPerformanceRows(rows),'gerPerformanceRankingList','gerPerformanceStaffFiles');
+}
+
+async function loadSupervisorPerformance(){
+  bindPerformanceFilters();
+  const rows = await fetchPerformanceRankings({
+    periodId:'supPerfPeriod', dateId:'supPerfDate', domainId:null,
+    cacheKey:'supervisor', rankingId:'supPerformanceRankingList',
+    filesId:'supPerformanceStaffFiles'
+  });
+  renderPerformanceResults(rows,'supPerformanceRankingList','supPerformanceStaffFiles');
+}
+
+// Initialisation des dates des deux vues, sans écraser un choix déjà saisi.
+function initPerformanceDates(){
+  ['gerPerfDate','supPerfDate'].forEach(id => {
+    const el = document.getElementById(id);
+    if(el && !el.value) el.value = todayDate();
+  });
+  bindPerformanceFilters();
+}
+
+
+async function initGerant(){
+  initPerformanceDates();
+  hideAllRoots();
+  const root = document.getElementById('gerantRoot');
+  if(root) root.classList.remove('hidden');
+  if(typeof setGerantPanel === 'function') setGerantPanel('dashboard');
+
+  const setupCard = document.getElementById('gerStationSetupCard');
+  const mainContent = document.getElementById('gerMainContent');
+
+  if(!profileInfo.station_name){
+    if(setupCard) setupCard.classList.remove('hidden');
+    if(mainContent) mainContent.classList.add('hidden');
+    return;
+  }
+
+  if(setupCard) setupCard.classList.add('hidden');
+  if(mainContent) mainContent.classList.remove('hidden');
+
+  document.getElementById('gerStationName').textContent = profileInfo.station_name;
+  document.getElementById('gerStationLine').textContent = 'Gérant — ' + profileInfo.station_name;
+
+  const label = document.getElementById('gerStaffStationLabel');
+  if(label) label.textContent = profileInfo.station_name;
+
+  const qrImg = document.getElementById('stationQrImg');
+  if(qrImg){
+    qrImg.src = 'https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=' + encodeURIComponent(profileInfo.station_name);
+  }
+
+  document.getElementById('staffAddMsg').textContent = '';
+
+  // La config de station (prix, quarts) doit être chargée avant tout calcul
+  await loadStationConfig(profileInfo.station_name);
+
+  await loadGerantDashboard();
+  await renderStaffListManage();
+  await renderQuartsConfigForm();
+
+  const depDate = document.getElementById('depouillementDate');
+  if(depDate && !depDate.value) depDate.value = todayDate();
+  const repDate = document.getElementById('reportDate');
+  if(repDate && !repDate.value) repDate.value = todayDate();
+  await loadDepouillement();
+  await loadIncidents();
+}
+
+async function saveGerantStation(){
+  const val = document.getElementById('gerStationInput').value.trim();
+  const msg = document.getElementById('gerStationSetupMsg');
+
+  if(!val){
+    msg.textContent = 'Indiquez le nom de la station.';
+    msg.style.color = 'var(--bad)';
+    return;
+  }
+
+  try{
+    const { error } = await sb.from('profiles').upsert({ id: currentUser.id, station_name: val, role: 'gerant' });
+    if(error) throw error;
+
+    profileInfo.station_name = val;
+    await initGerant();
+  }catch(e){
+    msg.textContent = 'Erreur : ' + e.message;
+    msg.style.color = 'var(--bad)';
+  }
+}
+
+// ---------- Configuration des quarts de travail ----------
+
+// ============================================================
+// DÉPOUILLEMENT — tableau central des versements de la station
+// ============================================================
+
+let depouillementCache = []; // [{pompisteId, pompisteName, shiftDate, versement}]
+let depouillementStationPompistes = [];

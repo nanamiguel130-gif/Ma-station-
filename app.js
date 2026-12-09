@@ -2917,3 +2917,213 @@ async function saveGerantStation(){
 
 let depouillementCache = []; // [{pompisteId, pompisteName, shiftDate, versement}]
 let depouillementStationPompistes = [];
+
+  const ok = await persistStationConfig(profileInfo.station_name);
+  const msg = document.getElementById('quartsMsg');
+
+  if(msg){
+    msg.textContent = ok ? '✓ Quarts enregistrés.' : "Échec de l'enregistrement.";
+    msg.style.color = ok ? 'var(--good)' : 'var(--bad)';
+  }
+}
+
+async function renderStaffListManage(){
+  const box = document.getElementById('staffListManageBox');
+  if(!box) return;
+
+  box.innerHTML = '<div class="empty">Chargement…</div>';
+
+  try{
+    const { data, error } = await sb.from('profiles').select('id,full_name,role').eq('station_name', profileInfo.station_name);
+    if(error) throw error;
+
+    const staff = data || [];
+
+    if(!staff.length){
+      box.innerHTML = '<div class="empty">Aucun personnel enregistré pour le moment</div>';
+      return;
+    }
+
+    box.innerHTML = staff.map(p => `
+      <div class="list-item">
+        <span class="ic">👤</span>
+        <div class="info">
+          <div class="t">${escapeHtml(p.full_name || 'Sans nom')}</div>
+          <div class="s">${staffRoleLabel(p.role)}</div>
+        </div>
+        <button class="del" onclick="resetStaffPin('${p.id}','${escapeHtml(p.full_name || 'Sans nom').replace(/'/g,"\\'")}')" style="color:var(--amber);font-size:11px;white-space:nowrap">🔑 Réinitialiser</button>
+      </div>
+    `).join('');
+  }catch(e){
+    box.innerHTML = '<div class="empty">Erreur : ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+async function resetStaffPin(profileId, profileName){
+  const pin = prompt('Nouveau code PIN pour ' + profileName + ' (4 chiffres) :');
+  if(!pin) return;
+
+  if(!/^\d{4}$/.test(pin.trim())){
+    alert('Le code PIN doit contenir exactement 4 chiffres.');
+    return;
+  }
+
+  try{
+    const { data: sessionData } = await sb.auth.getSession();
+    const token = sessionData?.session?.access_token;
+    if(!token) throw new Error('Session expirée, reconnectez-vous.');
+
+    const res = await fetch(SUPABASE_URL + '/functions/v1/reset-pin', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + token,
+        'apikey': SUPABASE_ANON_KEY
+      },
+      body: JSON.stringify({ targetUserId: profileId, newPin: pin.trim() })
+    });
+
+    const json = await res.json();
+    if(!res.ok) throw new Error(json.error || 'Erreur inconnue.');
+
+    alert('✓ PIN réinitialisé pour ' + profileName + '. Communiquez-lui le nouveau code.');
+  }catch(e){
+    alert("Échec de la réinitialisation : " + e.message);
+  }
+}
+
+async function addStaffMember(){
+  const name = document.getElementById('staffAddName').value.trim();
+  const role = document.getElementById('staffAddRole').value;
+  const pin = document.getElementById('staffAddPin').value.trim();
+  const msg = document.getElementById('staffAddMsg');
+
+  if(!name){ alert('Indiquez le nom du membre du personnel.'); return; }
+  if(!/^\d{4}$/.test(pin)){ alert('Le code PIN doit contenir exactement 4 chiffres.'); return; }
+
+  msg.textContent = 'Création en cours…';
+  msg.style.color = 'var(--muted)';
+
+  const fakeEmail = `${nameSlug(name)}.${stationSlug(profileInfo.station_name)}.${Date.now().toString(36).slice(-4)}@mastation-interne.app`;
+
+  try{
+    const tempClient = makeTempAuthClient();
+
+    const { data, error } = await tempClient.auth.signUp({
+      email: fakeEmail,
+      password: derivePinPassword(pin),
+      options: { data: { full_name: name, role } }
+    });
+
+    if(error) throw error;
+    if(!data.user) throw new Error("Le compte n'a pas pu être créé (confirmation email probablement activée sur le projet Supabase — désactivez-la dans Authentication > Settings).");
+
+    const { error: profErr } = await sb.from('profiles').upsert({
+      id: data.user.id,
+      full_name: name,
+      email: fakeEmail,
+      station_name: profileInfo.station_name,
+      role
+    });
+
+    if(profErr) throw profErr;
+
+    msg.textContent = '✓ ' + name + ' ajouté(e) au personnel.';
+    msg.style.color = 'var(--good)';
+
+    document.getElementById('staffAddName').value = '';
+    document.getElementById('staffAddPin').value = '';
+
+    await renderStaffListManage();
+  }catch(e){
+    msg.textContent = 'Erreur : ' + e.message;
+    msg.style.color = 'var(--bad)';
+  }
+}
+
+async function openSupervisorPrices(){
+  if(!profileInfo.station_name){
+    alert('Configurez d\'abord le nom de votre station.');
+    return;
+  }
+
+  await loadStationConfig(profileInfo.station_name);
+
+  const label = document.getElementById('supPricesStationLabel');
+  if(label) label.textContent = profileInfo.station_name;
+
+  renderSupPricesForm();
+  showSupStage('prices');
+}
+
+function renderSupPricesForm(){
+  const fp = stationConfig.fuel_prices;
+  document.getElementById('supPriceSuper').value = fp.super || '';
+  document.getElementById('supPriceGazole').value = fp.gazole || '';
+  document.getElementById('supPricePetrole').value = fp.petrole || '';
+
+  const gasFieldMap = { '6kg':'supGas6kg', '12.5kg':'supGas125kg', '35kg':'supGas35kg' };
+
+  GAS_TYPES.forEach(type => {
+    const prefix = gasFieldMap[type];
+    const prices = stationConfig.gas_prices[type] || { recharge:0, bouteilleVide:0 };
+
+    document.getElementById(prefix + 'Recharge').value = prices.recharge || '';
+    document.getElementById(prefix + 'Bouteille').value = prices.bouteilleVide || '';
+    updateSupGasConsigneDisplay(type, prefix);
+
+    document.getElementById(prefix + 'Recharge').oninput = () => updateSupGasConsigneDisplay(type, prefix);
+    document.getElementById(prefix + 'Bouteille').oninput = () => updateSupGasConsigneDisplay(type, prefix);
+  });
+
+  renderStationProductsList();
+}
+
+function updateSupGasConsigneDisplay(type, prefix){
+  const recharge = num(document.getElementById(prefix + 'Recharge').value);
+  const bouteille = num(document.getElementById(prefix + 'Bouteille').value);
+  const el = document.getElementById(prefix + 'Consigne');
+  if(el) el.textContent = fmt(recharge + bouteille) + ' F';
+}
+
+async function saveSupFuelPrices(){
+  stationConfig.fuel_prices = {
+    super: num(document.getElementById('supPriceSuper').value),
+    gazole: num(document.getElementById('supPriceGazole').value),
+    petrole: num(document.getElementById('supPricePetrole').value)
+  };
+
+  const ok = await persistStationConfig(profileInfo.station_name);
+  const msg = document.getElementById('supFuelPricesMsg');
+
+  if(msg){
+    msg.textContent = ok ? '✓ Prix carburants enregistrés.' : "Échec de l'enregistrement.";
+    msg.style.color = ok ? 'var(--good)' : 'var(--bad)';
+  }
+}
+
+async function saveSupGasPrices(){
+  const gasFieldMap = { '6kg':'supGas6kg', '12.5kg':'supGas125kg', '35kg':'supGas35kg' };
+
+  GAS_TYPES.forEach(type => {
+    const prefix = gasFieldMap[type];
+    stationConfig.gas_prices[type] = {
+      recharge: num(document.getElementById(prefix + 'Recharge').value),
+      bouteilleVide: num(document.getElementById(prefix + 'Bouteille').value)
+    };
+  });
+
+  const ok = await persistStationConfig(profileInfo.station_name);
+  const msg = document.getElementById('supGasPricesMsg');
+
+  if(msg){
+    msg.textContent = ok ? '✓ Prix gaz enregistrés.' : "Échec de l'enregistrement.";
+    msg.style.color = ok ? 'var(--good)' : 'var(--bad)';
+  }
+}
+
+// ---------- Catalogue boutique (géré uniquement par le superviseur) ----------
+
+let currentEditStationProdId = null;
+
+function renderStationProductsList(){

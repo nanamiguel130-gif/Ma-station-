@@ -3127,3 +3127,343 @@ async function saveSupGasPrices(){
 let currentEditStationProdId = null;
 
 function renderStationProductsList(){
+  const box = document.getElementById('supProdList');
+  if(!box) return;
+
+  const products = stationConfig.boutique_products || [];
+
+  box.innerHTML = products.map(p => `
+    <div class="list-item">
+      <span class="ic">📦</span>
+      <div class="info"><div class="t">${escapeHtml(p.name)}</div><div class="s">${fmt(p.price)} FCFA / unité</div></div>
+      <button class="del" onclick="editStationProduct('${p.id}')" style="color:var(--amber)">✎</button>
+      <button class="del" onclick="removeStationProduct('${p.id}')">✕</button>
+    </div>
+  `).join('') || '<div class="empty">Aucun produit enregistré — ajoutez-en un ci-dessus</div>';
+}
+
+async function addStationProduct(){
+  const name = document.getElementById('supProdName').value.trim();
+  const price = num(document.getElementById('supProdPrice').value);
+
+  if(!name){ alert('Indiquez le nom du produit.'); return; }
+  if(price <= 0){ alert('Indiquez un prix.'); return; }
+
+  if(currentEditStationProdId){
+    const p = stationConfig.boutique_products.find(p => p.id === currentEditStationProdId);
+    if(p){ p.name = name; p.price = price; }
+    cancelEditStationProduct();
+  }else{
+    stationConfig.boutique_products.push({ id: uid(), name, price });
+    document.getElementById('supProdName').value = '';
+    document.getElementById('supProdPrice').value = '';
+  }
+
+  renderStationProductsList();
+  await persistStationConfig(profileInfo.station_name);
+}
+
+function editStationProduct(id){
+  const p = stationConfig.boutique_products.find(p => p.id === id);
+  if(!p) return;
+
+  currentEditStationProdId = id;
+  document.getElementById('supProdName').value = p.name;
+  document.getElementById('supProdPrice').value = p.price;
+  document.getElementById('supAddProdBtn').textContent = '✓ Enregistrer la modification';
+  document.getElementById('supCancelProdEditBtn').classList.remove('hidden');
+}
+
+function cancelEditStationProduct(){
+  currentEditStationProdId = null;
+  document.getElementById('supProdName').value = '';
+  document.getElementById('supProdPrice').value = '';
+  document.getElementById('supAddProdBtn').textContent = '+ Ajouter au catalogue';
+  document.getElementById('supCancelProdEditBtn').classList.add('hidden');
+}
+
+async function removeStationProduct(id){
+  if(!confirm('Supprimer ce produit du catalogue ?')) return;
+
+  stationConfig.boutique_products = stationConfig.boutique_products.filter(p => p.id !== id);
+  renderStationProductsList();
+  await persistStationConfig(profileInfo.station_name);
+}
+
+function yesterdayDate(){
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+// Cherche le service "actuel" d'un pompiste en tenant compte du quart de nuit :
+// un service ouvert hier peut toujours être en cours si le quart traverse minuit.
+async function findCurrentShiftForUser(userId){
+  const dates = [todayDate(), yesterdayDate()];
+
+  const { data, error } = await sb.from('shifts').select('shift_date,data').eq('user_id', userId).in('shift_date', dates);
+  if(error || !data || !data.length) return null;
+
+  const open = data.find(r => r.data && r.data.status === 'open');
+  if(open) return open;
+
+  return data.slice().sort((a, b) => b.shift_date.localeCompare(a.shift_date))[0];
+}
+
+async function loadSupervisorPompistes(){
+  const box = document.getElementById('supPompisteList');
+  box.innerHTML = '<div class="empty">Chargement…</div>';
+
+  try{
+    const { data: pompistes, error } = await sb.from('profiles')
+      .select('id,full_name')
+      .eq('station_name', profileInfo.station_name)
+      .eq('role', 'pompiste');
+
+    if(error) throw error;
+
+    if(!pompistes || !pompistes.length){
+      box.innerHTML = '<div class="empty">Aucun pompiste trouvé pour cette station pour l\u2019instant.</div>';
+      return;
+    }
+
+    const rows = [];
+
+    for(const p of pompistes){
+      const shift = await findCurrentShiftForUser(p.id);
+      rows.push({ profile: p, shift: shift ? shift.data : null });
+    }
+
+    box.innerHTML = rows.map(r => {
+      const st = r.shift ? r.shift.status : 'none';
+      const label = st === 'open' ? 'Poste ouvert' : st === 'validated' ? '✓ Service validé' : st === 'closed' ? 'Clôturé — à valider' : 'Pas encore commencé';
+      const dotClass = st === 'open' ? 'open' : (st === 'closed' || st === 'validated') ? 'closed' : 'none';
+
+      let ecartTxt = '';
+      if(st === 'closed' || st === 'validated'){
+        const t = shiftTotals(r.shift);
+        ecartTxt = ` · ${t.ecart > 0 ? '+' : ''}${fmt(t.ecart)} F`;
+      }
+
+      const safeName = escapeHtml(r.profile.full_name || 'Sans nom').replace(/'/g, "\\'");
+
+      return `
+        <div class="hist-item" style="cursor:default">
+          <div class="hd" onclick="openSupervisorDetail('${r.profile.id}')" style="cursor:pointer;flex:1">
+            <div class="date">${escapeHtml(r.profile.full_name || 'Sans nom')}</div>
+            <div class="sub"><span class="status-dot ${dotClass}" style="display:inline-block;margin-right:4px"></span>${label}${ecartTxt}</div>
+          </div>
+          <button class="del" onclick="openSupervisorHistory('${r.profile.id}','${safeName}')" style="font-size:11px;white-space:nowrap;color:var(--amber)">📅 Historique</button>
+        </div>
+      `;
+    }).join('');
+  }catch(e){
+    box.innerHTML = '<div class="empty">Erreur de chargement : ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+async function openSupervisorDetail(pompisteId){
+  const shift = await findCurrentShiftForUser(pompisteId);
+  const { data: profRow } = await sb.from('profiles').select('full_name').eq('id', pompisteId).maybeSingle();
+
+  if(!shift || !shift.data || shift.data.status === 'none'){
+    alert("Ce pompiste n'a pas encore ouvert son poste aujourd'hui.");
+    return;
+  }
+
+  renderSupervisorDay(profRow?.full_name || '—', shift.data, new Date().toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long' }), pompisteId, shift.shift_date);
+
+  document.getElementById('supDetailBackLink').setAttribute('onclick', "showSupStage('list')");
+  document.getElementById('supDetailBackLink').textContent = '← Retour à la liste';
+
+  showSupStage('detail');
+}
+
+let supHistoryCache = [];
+
+let currentHistoryPompisteId = null;
+let currentHistoryPompisteName = '';
+
+async function openSupervisorHistory(pompisteId, pompisteName){
+  currentHistoryPompisteId = pompisteId;
+  document.getElementById('supHistoryTitle').textContent = 'Historique — ' + pompisteName;
+
+  const box = document.getElementById('supHistoryList');
+  box.innerHTML = '<div class="empty">Chargement…</div>';
+
+  showSupStage('history');
+
+  try{
+    const { data, error } = await sb.from('shifts')
+      .select('shift_date,data')
+      .eq('user_id', pompisteId)
+      .order('shift_date', { ascending:false })
+      .limit(90);
+
+    if(error) throw error;
+
+    supHistoryCache = (data || []).filter(r => r.data && (r.data.status === 'closed' || r.data.status === 'validated'));
+
+    currentHistoryPompisteName = pompisteName;
+
+    const quartSelect = document.getElementById('supHistoryQuartFilter');
+    if(quartSelect){
+      const quarts = [...new Set(supHistoryCache.map(r => r.data.quartLabel).filter(Boolean))];
+      quartSelect.innerHTML = '<option value="">Tous les quarts</option>' + quarts.map(q => `<option value="${escapeHtml(q)}">${escapeHtml(q)}</option>`).join('');
+    }
+
+    renderSupHistoryList();
+  }catch(e){
+    box.innerHTML = '<div class="empty">Erreur de chargement : ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+function renderSupHistoryList(){
+  const box = document.getElementById('supHistoryList');
+  if(!box) return;
+
+  if(!supHistoryCache.length){
+    box.innerHTML = '<div class="empty">Aucune journée clôturée pour ce pompiste.</div>';
+    return;
+  }
+
+  const quartFilter = document.getElementById('supHistoryQuartFilter')?.value || '';
+  const filtered = quartFilter ? supHistoryCache.filter(r => r.data.quartLabel === quartFilter) : supHistoryCache;
+
+  if(!filtered.length){
+    box.innerHTML = '<div class="empty">Aucune journée pour ce quart</div>';
+    return;
+  }
+
+  box.innerHTML = filtered.map(r => {
+    const t = shiftTotals(r.data);
+    const d = new Date(r.shift_date + 'T00:00:00');
+    const safeName = (currentHistoryPompisteName || '').replace(/'/g, "\\'");
+
+    return `
+      <div class="hist-item" onclick="openSupervisorDayDetail('${r.shift_date}','${safeName}')">
+        <div class="hd">
+          <div class="date">${d.toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long' })}${r.data.quartLabel ? ' · ' + escapeHtml(r.data.quartLabel) : ''}</div>
+          <div class="sub">Vendu ${fmt(t.totalCA)} F · Reçu ${fmt(t.totalRecu)} F</div>
+        </div>
+        <div class="he ${t.ecart < 0 ? 'bad' : 'good'}">${t.ecart > 0 ? '+' : ''}${fmt(t.ecart)}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+function openSupervisorDayDetail(dateStr, pompisteName){
+  const row = supHistoryCache.find(r => r.shift_date === dateStr);
+  if(!row) return;
+
+  const dObj = new Date(dateStr + 'T00:00:00');
+
+  renderSupervisorDay(pompisteName, row.data, dObj.toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long', year:'numeric' }), currentHistoryPompisteId, dateStr);
+
+  document.getElementById('supDetailBackLink').setAttribute('onclick', "showSupStage('history')");
+  document.getElementById('supDetailBackLink').textContent = '← Retour à l\u2019historique';
+
+  showSupStage('detail');
+}
+
+function renderSupervisorDay(pompisteName, d, dateLabel, pompisteId, dateStr){
+  const t = shiftTotals(d);
+  const ok = t.ecart >= 0;
+
+  const statutLabel = d.status === 'validated'
+    ? `✓ Validé${d.validatedBy ? ' par ' + escapeHtml(d.validatedBy) : ''}`
+    : d.status === 'closed' ? 'Clôturé — en attente de validation' : 'En cours';
+
+  const statutColor = d.status === 'validated' ? 'var(--good)' : d.status === 'closed' ? 'var(--amber)' : 'var(--muted)';
+
+  document.getElementById('supDetailInfoBox').innerHTML = `
+    <div class="summary-line"><span>Pompiste</span><span class="v">${escapeHtml(pompisteName || '—')}</span></div>
+    <div class="summary-line"><span>Poste / Îlot</span><span class="v">${escapeHtml(d.posteNumber || '—')} / ${escapeHtml(d.ilotNumber || '—')}</span></div>
+    ${d.quartLabel ? `<div class="summary-line"><span>Quart</span><span class="v">${escapeHtml(d.quartLabel)}</span></div>` : ''}
+    <div class="summary-line"><span>Statut</span><span class="v" style="color:${statutColor}">${statutLabel}</span></div>
+    <div class="summary-line"><span>Signé par</span><span class="v" style="color:var(--good)">${escapeHtml(d.signature || '—')}</span></div>
+  `;
+
+  document.getElementById('supDetailBox').innerHTML = `
+    <div class="situation-box ${ok ? 'ok' : 'bad'}">
+      <div class="tag">${dateLabel}</div>
+      <div class="amount">${t.ecart > 0 ? '+' : ''}${fmt(t.ecart)} F</div>
+      <div class="hint">Reçu (${fmt(t.totalRecu)}) + Crédits (${fmt(t.totalCredits)}) − Vendu (${fmt(t.totalCA)})</div>
+    </div>
+  `;
+
+  document.getElementById('supDetailFuels').innerHTML = t.fuelSales.map(f => `
+    <div class="summary-line"><span>${escapeHtml(f.label)} <span style="color:var(--muted)">— ${f.qty.toFixed(1)} L</span></span><span class="v">${fmt(f.montant)}</span></div>
+  `).join('') || '<div class="empty">Aucune donnée</div>';
+
+  document.getElementById('supDetailGaz').innerHTML = t.gazSales.map(g => `
+    <div class="summary-line"><span>${escapeHtml(g.label)} <span style="color:var(--muted)">— ${g.recharges} rech. / ${g.consignes} cons.</span></span><span class="v">${fmt(g.montant)}</span></div>
+  `).join('') || '<div class="empty">Aucune donnée</div>';
+
+  document.getElementById('supDetailPay').innerHTML = VTYPES.map(v => `
+    <div class="summary-line"><span>${v.ic} ${escapeHtml(v.label)}</span><span class="v">${fmt(t.pay[v.key])}</span></div>
+  `).join('');
+
+  document.getElementById('supDetailVersementsList').innerHTML = renderVersementsReadOnly(d.versements);
+
+  document.getElementById('supDetailDepenses').innerHTML = (d.depenses || []).map(dep => `
+    <div class="summary-line"><span>${escapeHtml(dep.motif)}</span><span class="v">-${fmt(dep.montant)}</span></div>
+  `).join('') || '<div class="empty">Aucune dépense</div>';
+
+  document.getElementById('supDetailCredits').innerHTML = renderClientCreditsReadOnly(d.clientCredits);
+
+  document.getElementById('supDetailFinal').innerHTML = `
+    <div class="summary-line total"><span>Vendu théorique</span><span class="v">${fmt(t.totalCA)} F</span></div>
+    <div class="summary-line total"><span>Reçu total</span><span class="v">${fmt(t.totalRecu)} F</span></div>
+    <div class="summary-line total"><span>Total ventes à crédit</span><span class="v">${fmt(t.totalCredits)} F</span></div>
+  `;
+
+  const validateBox = document.getElementById('supDetailValidateBox');
+  if(validateBox){
+    if(d.status === 'closed' && pompisteId && dateStr){
+      const safeName = (pompisteName || '').replace(/'/g, "\\'");
+      validateBox.innerHTML = `
+        <button class="btn big-action" onclick="validateSupervisorShift('${pompisteId}','${dateStr}','${safeName}')">✓ Valider le service</button>
+      `;
+    }else{
+      validateBox.innerHTML = '';
+    }
+  }
+
+  showSupStage('detail');
+}
+
+async function validateSupervisorShift(pompisteId, dateStr, pompisteName){
+  if(!confirm('Valider définitivement le service de ' + pompisteName + ' pour cette journée ?\n\nUne fois validé, le pompiste ne pourra plus le modifier directement.')) return;
+
+  try{
+    const { data: row, error: readErr } = await sb.from('shifts').select('data').eq('user_id', pompisteId).eq('shift_date', dateStr).maybeSingle();
+    if(readErr || !row) throw new Error('Service introuvable.');
+
+    const updatedData = {
+      ...row.data,
+      status: 'validated',
+      validatedAt: new Date().toISOString(),
+      validatedBy: profileInfo.full_name || 'Responsable'
+    };
+
+    const { error: updateErr } = await sb.from('shifts').update({ data: updatedData, updated_at: new Date().toISOString() }).eq('user_id', pompisteId).eq('shift_date', dateStr);
+    if(updateErr) throw updateErr;
+
+    alert('✓ Service validé.');
+
+    const dObj = new Date(dateStr + 'T00:00:00');
+    const dateLabel = dObj.toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long', year:'numeric' });
+
+    renderSupervisorDay(pompisteName, updatedData, dateLabel, pompisteId, dateStr);
+  }catch(e){
+    alert("Échec de la validation : " + e.message + "\n\n(Vérifiez que la politique RLS de validation a bien été appliquée dans Supabase.)");
+  }
+}
+
+// ============================================================
+// ESPACE BOUTIQUE
+// ============================================================

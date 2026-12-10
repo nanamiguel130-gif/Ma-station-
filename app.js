@@ -3467,3 +3467,238 @@ async function validateSupervisorShift(pompisteId, dateStr, pompisteName){
 // ============================================================
 // ESPACE BOUTIQUE
 // ============================================================
+
+const BOU_OPTYPES = [
+  { key:'depot', label:'Dépôt', ic:'⬇️' },
+  { key:'retrait', label:'Retrait', ic:'⬆️' },
+  { key:'vente', label:'Vente', ic:'🛒' }
+];
+
+let bouState = defaultBoutiqueState();
+
+let currentBouOpType = 'depot';
+let currentBouStage = 'ouverture';
+
+let currentEditOpId = null;
+
+let bouHistoryCache = [];
+
+function defaultBoutiqueState(){
+  return {
+    status:'none', openedAt:null, closedAt:null,
+    stationName:'', hotesseName:'', signature:'',
+    fondsCaisse:'', montantCompte:'',
+    retraits:[], depots:[], ventes:[]
+  };
+}
+
+async function initBoutique(){
+  hideAllRoots();
+  const root = document.getElementById('boutiqueRoot');
+  if(root) root.classList.remove('hidden');
+
+  await loadStationOptions();
+  await loadTodayBoutiqueShift();
+  // Le catalogue vient de la config de station (fixée par le superviseur) — chargé
+  // dès que la station de l'hôtesse est connue, via loadTodayBoutiqueShift -> routeBouStage.
+}
+
+// ---------- Catalogue produits (lecture seule pour l'hôtesse — géré par le superviseur) ----------
+
+function renderBoutiqueCatalogue(){
+  const products = (stationConfig?.boutique_products) || [];
+
+  document.getElementById('bouProdCount').textContent = products.length ? `(${products.length})` : '';
+
+  document.getElementById('bouProdList').innerHTML = products.map(p => `
+    <div class="list-item">
+      <span class="ic">📦</span>
+      <div class="info"><div class="t">${escapeHtml(p.name)}</div><div class="s">${fmt(p.price)} FCFA / unité</div></div>
+    </div>
+  `).join('') || '<div class="empty">Aucun produit dans le catalogue — demandez au superviseur d\'en ajouter</div>';
+}
+
+// ---------- Navigation ----------
+
+function showBouStage(stage){
+  currentBouStage = stage;
+  document.querySelectorAll('#boutiqueRoot .view').forEach(v => v.classList.remove('active'));
+  const target = document.getElementById('view-bou-' + stage);
+  if(target) target.classList.add('active');
+  scrollToTop();
+}
+
+function switchBouTab(tabName){
+  document.querySelectorAll('.tab[data-bou-tab]').forEach(t => t.classList.remove('active'));
+  const activeTab = document.querySelector(`.tab[data-bou-tab="${tabName}"]`);
+  if(activeTab) activeTab.classList.add('active');
+
+  if(tabName === 'historique'){
+    loadBoutiqueHistory();
+    showBouStage('historique');
+  }else if(tabName === 'catalogue'){
+    renderBoutiqueCatalogue();
+    showBouStage('catalogue');
+  }else{
+    routeBouStage();
+  }
+}
+
+function routeBouStage(){
+  updateBouStatusHeader();
+
+  if(bouState.status === 'none'){
+    renderBoutiqueOuverture();
+    showBouStage('ouverture');
+  }else if(bouState.status === 'open'){
+    renderBoutiqueService();
+    showBouStage('service');
+  }else{
+    computeAndShowBoutiqueSituation(true);
+  }
+
+  const serviceTab = document.querySelector('.tab[data-bou-tab="service"]');
+  const catalogueTab = document.querySelector('.tab[data-bou-tab="catalogue"]');
+  const historiqueTab = document.querySelector('.tab[data-bou-tab="historique"]');
+
+  if(serviceTab) serviceTab.classList.add('active');
+  if(catalogueTab) catalogueTab.classList.remove('active');
+  if(historiqueTab) historiqueTab.classList.remove('active');
+}
+
+function updateBouStatusHeader(){
+  const dot = document.getElementById('bouStatusDot');
+  const txt = document.getElementById('bouStatusText');
+  if(!dot || !txt) return;
+
+  dot.className = 'status-dot ' + (bouState.status === 'open' ? 'open' : bouState.status === 'closed' ? 'closed' : 'none');
+
+  if(bouState.status === 'open'){
+    txt.textContent = 'Boutique ouverte depuis ' + (bouState.openedAt ? new Date(bouState.openedAt).toLocaleTimeString('fr-FR', { hour:'2-digit', minute:'2-digit' }) : '');
+  }else if(bouState.status === 'closed'){
+    txt.textContent = 'Boutique clôturée — ' + new Date().toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long' });
+  }else{
+    txt.textContent = 'Boutique non ouverte — ' + new Date().toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long' });
+  }
+}
+
+// ---------- Persistance ----------
+
+async function loadTodayBoutiqueShift(){
+  try{
+    const { data, error } = await sb.from('shifts').select('data').eq('user_id', currentUser.id).eq('shift_date', todayDate()).maybeSingle();
+    if(error) throw error;
+
+    if(data && data.data && data.data.status && data.data.status !== 'none'){
+      const saved = data.data;
+      const def = defaultBoutiqueState();
+
+      bouState = Object.assign(def, saved);
+      bouState.retraits = Array.isArray(saved.retraits) ? saved.retraits : [];
+      bouState.depots = Array.isArray(saved.depots) ? saved.depots : [];
+      bouState.ventes = Array.isArray(saved.ventes) ? saved.ventes : [];
+    }else{
+      bouState = defaultBoutiqueState();
+    }
+  }catch(e){
+    console.warn('Chargement impossible :', e.message);
+    bouState = defaultBoutiqueState();
+  }
+
+  await loadStationConfig(bouState.stationName || profileInfo.station_name);
+
+  routeBouStage();
+}
+
+async function persistBoutique(){
+  try{
+    const { error } = await sb.from('shifts').upsert({
+      user_id: currentUser.id, shift_date: todayDate(), data: bouState, updated_at: new Date().toISOString()
+    }, { onConflict: 'user_id,shift_date' });
+
+    if(error) throw error;
+    return true;
+  }catch(e){
+    console.warn('Sauvegarde impossible :', e.message);
+    return false;
+  }
+}
+
+// ---------- Ouverture ----------
+
+function renderBoutiqueOuverture(){
+  const currentStation = bouState.stationName || profileInfo.station_name || '';
+  const sel = document.getElementById('bouInfoStation');
+  const newInput = document.getElementById('bouInfoStationNew');
+  if(!sel || !newInput) return;
+
+  sel.innerHTML = '<option value="">— Choisir une station —</option>'
+    + stationOptions.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('')
+    + '<option value="__new__">➕ Nouvelle station...</option>';
+
+  if(currentStation && stationOptions.includes(currentStation)){
+    sel.value = currentStation;
+    newInput.classList.add('hidden');
+  }else if(currentStation){
+    sel.value = '__new__';
+    newInput.value = currentStation;
+    newInput.classList.remove('hidden');
+  }else{
+    newInput.classList.add('hidden');
+  }
+
+  sel.onchange = e => {
+    if(e.target.value === '__new__'){
+      newInput.classList.remove('hidden');
+      newInput.value = '';
+      newInput.focus();
+      bouState.stationName = '';
+    }else{
+      newInput.classList.add('hidden');
+      bouState.stationName = e.target.value;
+    }
+  };
+
+  newInput.oninput = e => bouState.stationName = e.target.value;
+
+  document.getElementById('bouInfoHotesse').value = bouState.hotesseName || profileInfo.full_name || '';
+  document.getElementById('bouInfoHotesse').oninput = e => bouState.hotesseName = e.target.value;
+
+  document.getElementById('bouFondsCaisse').value = bouState.fondsCaisse || '';
+  document.getElementById('bouFondsCaisse').oninput = e => bouState.fondsCaisse = e.target.value;
+}
+
+async function openBoutiqueShift(){
+  if(!bouState.stationName || !bouState.stationName.trim()){
+    document.getElementById('bouOuvStatusMsg').textContent = 'Veuillez choisir ou saisir le nom de la station.';
+    document.getElementById('bouOuvStatusMsg').style.color = 'var(--bad)';
+    return;
+  }
+
+  bouState.status = 'open';
+  bouState.openedAt = new Date().toISOString();
+
+  await loadStationConfig(bouState.stationName);
+
+  try{
+    await sb.from('profiles').upsert({
+      id: currentUser.id,
+      full_name: bouState.hotesseName || profileInfo.full_name,
+      station_name: bouState.stationName || profileInfo.station_name
+    });
+  }catch(e){
+    console.warn('Synchronisation du profil impossible :', e.message);
+  }
+
+  const ok = await persistBoutique();
+  const msg = document.getElementById('bouOuvStatusMsg');
+
+  if(ok){
+    routeBouStage();
+  }else{
+    msg.textContent = "Échec de l'enregistrement — vérifiez votre connexion.";
+  }
+}
+
+// ---------- Journée : opérations ----------
+                 

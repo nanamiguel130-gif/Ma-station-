@@ -3701,4 +3701,427 @@ async function openBoutiqueShift(){
 }
 
 // ---------- Journée : opérations ----------
-                 
+
+function renderBoutiqueService(){
+  renderBouOpGrid();
+  renderBouOpFields();
+  renderBouOpList();
+}
+
+function renderBouOpGrid(){
+  document.getElementById('bouOpGrid').innerHTML = BOU_OPTYPES.map(t => `
+    <div class="vtype-btn ${t.key === currentBouOpType ? 'active' : ''}" onclick="selectBouOpType('${t.key}')">
+      <span class="ic">${t.ic}</span><span class="lb">${escapeHtml(t.label)}</span>
+    </div>
+  `).join('');
+}
+
+function selectBouOpType(key){
+  currentBouOpType = key;
+  renderBouOpGrid();
+  renderBouOpFields();
+}
+
+function renderBouOpFields(){
+  const box = document.getElementById('bouOpFields');
+  const products = (stationConfig?.boutique_products) || [];
+
+  if(currentBouOpType === 'vente'){
+    if(!products.length){
+      box.innerHTML = '<div class="empty">Aucun produit dans le catalogue — demandez au superviseur d\'en ajouter.</div>';
+      return;
+    }
+
+    box.innerHTML = `
+      <select class="note-input" id="bouVenteProduit">
+        ${products.map(p => `<option value="${p.id}">${escapeHtml(p.name)} — ${fmt(p.price)} F</option>`).join('')}
+      </select>
+      <div class="stock-row">
+        <div class="field"><span class="field-label">Quantité</span><input class="led-input" id="bouVenteQte" inputmode="numeric" value="1"></div>
+        <div class="field"><span class="field-label">Total</span><input class="led-input" id="bouVenteTotal" disabled></div>
+      </div>
+    `;
+
+    document.getElementById('bouVenteProduit').onchange = updateBouVenteTotal;
+    document.getElementById('bouVenteQte').oninput = updateBouVenteTotal;
+    updateBouVenteTotal();
+  }else{
+    box.innerHTML = `<input class="led-input" style="margin-bottom:10px" id="bouOpMontant" inputmode="decimal" placeholder="Montant (FCFA)">`;
+  }
+}
+
+function updateBouVenteTotal(){
+  const products = (stationConfig?.boutique_products) || [];
+  const prodId = document.getElementById('bouVenteProduit').value;
+  const prod = products.find(p => p.id === prodId);
+  const qte = num(document.getElementById('bouVenteQte').value) || 0;
+  document.getElementById('bouVenteTotal').value = prod ? fmt(prod.price * qte) : 0;
+}
+
+async function addBoutiqueOp(){
+  const note = document.getElementById('bouOpNote').value.trim();
+  const time = new Date().toLocaleTimeString('fr-FR', { hour:'2-digit', minute:'2-digit' });
+  const products = (stationConfig?.boutique_products) || [];
+
+  if(currentBouOpType === 'vente'){
+    if(!products.length){ alert("Ajoutez au moins un produit au catalogue avant d'enregistrer une vente."); return; }
+
+    const prodId = document.getElementById('bouVenteProduit').value;
+    const prod = products.find(p => p.id === prodId);
+    const qte = num(document.getElementById('bouVenteQte').value);
+
+    if(!prod || qte <= 0){ alert('Choisissez un produit et une quantité valide.'); return; }
+
+    const montant = prod.price * qte;
+
+    if(currentEditOpId){
+      const v = bouState.ventes.find(v => v.id === currentEditOpId);
+      if(v){ v.productId = prod.id; v.productName = prod.name; v.prixUnitaire = prod.price; v.quantite = qte; v.montant = montant; v.note = note; }
+    }else{
+      bouState.ventes.push({ id: uid(), productId: prod.id, productName: prod.name, prixUnitaire: prod.price, quantite: qte, montant, note, time });
+    }
+  }else{
+    const montant = num(document.getElementById('bouOpMontant').value);
+    if(montant <= 0){ alert('Indiquez un montant.'); return; }
+
+    const list = currentBouOpType === 'retrait' ? bouState.retraits : bouState.depots;
+
+    if(currentEditOpId){
+      const v = list.find(v => v.id === currentEditOpId);
+      if(v){ v.montant = montant; v.note = note; }
+    }else{
+      list.push({ id: uid(), montant, note, time });
+    }
+  }
+
+  cancelEditBouOp();
+  renderBouOpList();
+  await persistBoutique();
+}
+
+function renderBouOpList(){
+  const all = [
+    ...bouState.retraits.map(v => ({ ...v, kind:'retrait' })),
+    ...bouState.depots.map(v => ({ ...v, kind:'depot' })),
+    ...bouState.ventes.map(v => ({ ...v, kind:'vente' }))
+  ].sort((a,b) => (a.time||'').localeCompare(b.time||''));
+
+  document.getElementById('bouOpCount').textContent = all.length ? `(${all.length})` : '';
+
+  document.getElementById('bouOpList').innerHTML = all.slice().reverse().map(v => {
+    const meta = BOU_OPTYPES.find(t => t.key === v.kind);
+    let title = meta.label;
+    let sub = v.time || '';
+
+    if(v.kind === 'vente'){ title = v.productName; sub += ` · ${v.quantite} × ${fmt(v.prixUnitaire)} F`; }
+    if(v.note) sub += ' · ' + escapeHtml(v.note);
+
+    const sign = v.kind === 'retrait' ? '-' : '+';
+
+    return `
+      <div class="list-item">
+        <span class="ic">${meta.ic}</span>
+        <div class="info"><div class="t">${escapeHtml(title)}</div><div class="s">${sub}</div></div>
+        <span class="amt">${sign}${fmt(v.montant)}</span>
+        <button class="del" onclick="editBouOp('${v.kind}','${v.id}')" style="color:var(--amber)">✎</button>
+        <button class="del" onclick="removeBouOp('${v.kind}','${v.id}')">✕</button>
+      </div>
+    `;
+  }).join('') || '<div class="empty">Aucune opération enregistrée</div>';
+}
+
+function editBouOp(kind, id){
+  const list = kind === 'retrait' ? bouState.retraits : kind === 'depot' ? bouState.depots : bouState.ventes;
+  const v = list.find(v => v.id === id);
+  if(!v) return;
+
+  currentEditOpId = id;
+  currentBouOpType = kind;
+  renderBouOpGrid();
+  renderBouOpFields();
+
+  if(kind === 'vente'){
+    document.getElementById('bouVenteProduit').value = v.productId;
+    document.getElementById('bouVenteQte').value = v.quantite;
+    updateBouVenteTotal();
+  }else{
+    document.getElementById('bouOpMontant').value = v.montant;
+  }
+
+  document.getElementById('bouOpNote').value = v.note || '';
+  document.getElementById('bouAddOpBtn').textContent = '✓ Enregistrer la modification';
+  document.getElementById('bouCancelOpEditBtn').classList.remove('hidden');
+}
+
+function cancelEditBouOp(){
+  currentEditOpId = null;
+  document.getElementById('bouOpNote').value = '';
+  document.getElementById('bouAddOpBtn').textContent = '+ Ajouter cette opération';
+  document.getElementById('bouCancelOpEditBtn').classList.add('hidden');
+  renderBouOpFields();
+}
+
+async function removeBouOp(kind, id){
+  if(kind === 'retrait') bouState.retraits = bouState.retraits.filter(v => v.id !== id);
+  else if(kind === 'depot') bouState.depots = bouState.depots.filter(v => v.id !== id);
+  else bouState.ventes = bouState.ventes.filter(v => v.id !== id);
+
+  renderBouOpList();
+  await persistBoutique();
+}
+
+function backToOpFromBoutiqueSituation(){
+  renderBoutiqueService();
+  showBouStage('service');
+}
+
+// ---------- Clôture ----------
+
+function goToBoutiqueClosing(){
+  document.getElementById('bouMontantCompte').value = bouState.montantCompte || '';
+  showBouStage('cloture');
+}
+
+// ---------- Situation / calculs ----------
+
+function bouShiftTotals(d){
+  const totalRetraits = (d.retraits || []).reduce((s,v) => s + v.montant, 0);
+  const totalDepots = (d.depots || []).reduce((s,v) => s + v.montant, 0);
+  const totalVentes = (d.ventes || []).reduce((s,v) => s + v.montant, 0);
+  const fondsCaisse = num(d.fondsCaisse);
+  const attendu = fondsCaisse + totalDepots + totalVentes - totalRetraits;
+  const montantCompte = num(d.montantCompte);
+
+  return { totalRetraits, totalDepots, totalVentes, fondsCaisse, attendu, montantCompte, ecart: montantCompte - attendu };
+}
+
+function computeAndShowBoutiqueSituation(readOnly){
+  document.getElementById('bouSituInfoBox').innerHTML = `
+    <div class="summary-line"><span>Station</span><span class="v">${escapeHtml(bouState.stationName || '—')}</span></div>
+    <div class="summary-line"><span>Hôtesse</span><span class="v">${escapeHtml(bouState.hotesseName || '—')}</span></div>
+    <div class="summary-line"><span>Date</span><span class="v">${new Date().toLocaleDateString('fr-FR', { day:'numeric', month:'long', year:'numeric' })}</span></div>
+  `;
+
+  const montantCompteInput = document.getElementById('bouMontantCompte');
+  if(montantCompteInput && montantCompteInput.value !== '') bouState.montantCompte = montantCompteInput.value;
+
+  const t = bouShiftTotals(bouState);
+
+  document.getElementById('bouSumRetraits').innerHTML = bouState.retraits.map(v => `
+    <div class="summary-line"><span>${v.time}${v.note ? ' · ' + escapeHtml(v.note) : ''}</span><span class="v">-${fmt(v.montant)}</span></div>
+  `).join('') || '<div class="empty">Aucun retrait</div>';
+
+  document.getElementById('bouSumDepots').innerHTML = bouState.depots.map(v => `
+    <div class="summary-line"><span>${v.time}${v.note ? ' · ' + escapeHtml(v.note) : ''}</span><span class="v">+${fmt(v.montant)}</span></div>
+  `).join('') || '<div class="empty">Aucun dépôt</div>';
+
+  document.getElementById('bouSumVentes').innerHTML = bouState.ventes.map(v => `
+    <div class="summary-line"><span>${escapeHtml(v.productName)} × ${v.quantite}</span><span class="v">+${fmt(v.montant)}</span></div>
+  `).join('') || '<div class="empty">Aucune vente</div>';
+
+  document.getElementById('bouSumFinal').innerHTML = `
+    <div class="summary-line"><span>Fonds de caisse départ</span><span class="v">${fmt(t.fondsCaisse)} F</span></div>
+    <div class="summary-line"><span>+ Dépôts</span><span class="v">${fmt(t.totalDepots)} F</span></div>
+    <div class="summary-line"><span>+ Ventes produits</span><span class="v">${fmt(t.totalVentes)} F</span></div>
+    <div class="summary-line"><span>− Retraits</span><span class="v">-${fmt(t.totalRetraits)} F</span></div>
+    <div class="summary-line total"><span>Montant attendu en caisse</span><span class="v">${fmt(t.attendu)} F</span></div>
+    <div class="summary-line total"><span>Montant compté</span><span class="v">${fmt(t.montantCompte)} F</span></div>
+  `;
+
+  const ok = t.ecart >= 0;
+  document.getElementById('bouSituationBox').innerHTML = `
+    <div class="situation-box ${ok ? 'ok' : 'bad'}">
+      <div class="tag">${t.ecart === 0 ? 'Caisse juste' : (t.ecart < 0 ? 'Manquant' : 'Excédent')}</div>
+      <div class="amount">${t.ecart > 0 ? '+' : ''}${fmt(t.ecart)} F</div>
+      <div class="hint">Compté (${fmt(t.montantCompte)}) − Attendu (${fmt(t.attendu)})</div>
+    </div>
+  `;
+
+  document.getElementById('bouCloseShiftBtn').classList.toggle('hidden', !!readOnly);
+  document.getElementById('bouBackToOpBtn').classList.toggle('hidden', !!readOnly);
+  document.getElementById('bouBackToClotureBtn').classList.toggle('hidden', !!readOnly);
+
+  if(readOnly){
+    document.getElementById('bouSignaturePanel').classList.remove('hidden');
+    document.getElementById('bouSignatureInput').style.display = 'none';
+    const p = document.querySelector('#bouSignaturePanel p');
+    if(p) p.classList.add('hidden');
+
+    let confirmEl = document.getElementById('bouSignatureConfirmed');
+    if(!confirmEl){
+      confirmEl = document.createElement('div');
+      confirmEl.id = 'bouSignatureConfirmed';
+      confirmEl.style.cssText = 'font-size:14px;font-weight:700;color:var(--good);';
+      document.getElementById('bouSignaturePanel').appendChild(confirmEl);
+    }
+    confirmEl.textContent = '✓ Signé par ' + escapeHtml(bouState.signature || '—');
+  }else{
+    document.getElementById('bouSignaturePanel').classList.remove('hidden');
+    document.getElementById('bouSignatureInput').style.display = '';
+    const p = document.querySelector('#bouSignaturePanel p');
+    if(p) p.classList.remove('hidden');
+
+    const confirmEl = document.getElementById('bouSignatureConfirmed');
+    if(confirmEl) confirmEl.remove();
+
+    document.getElementById('bouSignatureInput').value = bouState.signature || bouState.hotesseName || '';
+  }
+
+  showBouStage('situation');
+  window._lastBouSituation = t;
+}
+
+function shareBoutiqueWhatsApp(){
+  const s = window._lastBouSituation;
+  if(!s) return;
+
+  const dateStr = new Date().toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long', year:'numeric' });
+
+  let msg = `*Situation boutique du ${dateStr}*\n`;
+  if(bouState.stationName) msg += `Station : ${bouState.stationName}\n`;
+  if(bouState.hotesseName) msg += `Hôtesse : ${bouState.hotesseName}\n\n`;
+  msg += `Fonds de caisse départ : ${fmt(s.fondsCaisse)} F\n`;
+  msg += `Dépôts : +${fmt(s.totalDepots)} F\n`;
+  msg += `Ventes produits : +${fmt(s.totalVentes)} F\n`;
+  msg += `Retraits : -${fmt(s.totalRetraits)} F\n`;
+  msg += `Attendu en caisse : ${fmt(s.attendu)} F\n`;
+  msg += `Compté : ${fmt(s.montantCompte)} F\n`;
+  msg += `Écart : ${s.ecart > 0 ? '+' : ''}${fmt(s.ecart)} F ${s.ecart < 0 ? '(manquant)' : (s.ecart > 0 ? '(excédent)' : '(caisse juste)')}\n`;
+  msg += `\n_Signé par ${bouState.signature || bouState.hotesseName || '—'}_`;
+
+  window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
+}
+
+async function closeBoutiqueShift(){
+  const sig = document.getElementById('bouSignatureInput').value.trim();
+
+  if(!sig){
+    document.getElementById('bouSignatureMsg').textContent = 'Veuillez taper votre nom pour signer avant de clôturer.';
+    document.getElementById('bouSignatureMsg').style.color = 'var(--bad)';
+    document.getElementById('bouSignatureInput').focus();
+    return;
+  }
+
+  bouState.signature = sig;
+  bouState.status = 'closed';
+  bouState.closedAt = new Date().toISOString();
+
+  const ok = await persistBoutique();
+  const msg = document.getElementById('bouStatusMsg');
+
+  if(ok){
+    msg.textContent = '✓ Boutique clôturée et archivée';
+    updateBouStatusHeader();
+    document.getElementById('bouCloseShiftBtn').classList.add('hidden');
+    document.getElementById('bouBackToOpBtn').classList.add('hidden');
+    document.getElementById('bouBackToClotureBtn').classList.add('hidden');
+  }else{
+    msg.textContent = "Échec de l'enregistrement — réessayez.";
+  }
+}
+
+// ---------- Historique ----------
+
+async function loadBoutiqueHistory(){
+  try{
+    const { data, error } = await sb.from('shifts').select('shift_date,data').eq('user_id', currentUser.id).order('shift_date', { ascending:false }).limit(90);
+    if(error) throw error;
+
+    bouHistoryCache = (data || []).filter(r => r.data && r.data.status === 'closed' && Object.prototype.hasOwnProperty.call(r.data, 'fondsCaisse'));
+  }catch(e){
+    console.warn('Historique indisponible :', e.message);
+    bouHistoryCache = [];
+  }
+
+  renderBoutiqueHistory();
+}
+
+function renderBoutiqueHistory(){
+  const now = new Date();
+  const ym = now.toISOString().slice(0,7);
+
+  document.getElementById('bouMonthTitle').textContent = 'Récapitulatif — ' + now.toLocaleDateString('fr-FR', { month:'long', year:'numeric' });
+
+  const monthRows = bouHistoryCache.filter(r => r.shift_date.startsWith(ym));
+
+  let monthVentes = 0, monthDepots = 0, monthRetraits = 0, monthEcart = 0;
+  monthRows.forEach(r => {
+    const t = bouShiftTotals(r.data);
+    monthVentes += t.totalVentes;
+    monthDepots += t.totalDepots;
+    monthRetraits += t.totalRetraits;
+    monthEcart += t.ecart;
+  });
+
+  document.getElementById('bouMonthRecap').innerHTML = monthRows.length ? `
+    <div class="summary-line"><span>Jours travaillés</span><span class="v">${monthRows.length}</span></div>
+    <div class="summary-line"><span>Total ventes produits</span><span class="v">${fmt(monthVentes)} F</span></div>
+    <div class="summary-line"><span>Total dépôts</span><span class="v">${fmt(monthDepots)} F</span></div>
+    <div class="summary-line"><span>Total retraits</span><span class="v">${fmt(monthRetraits)} F</span></div>
+    <div class="summary-line total"><span>Écart cumulé</span><span class="v" style="color:${monthEcart < 0 ? 'var(--bad)' : 'var(--good)'}">${monthEcart > 0 ? '+' : ''}${fmt(monthEcart)} F</span></div>
+  ` : '<div class="empty">Aucune journée clôturée ce mois-ci</div>';
+
+  document.getElementById('bouHistList').innerHTML = bouHistoryCache.map(r => {
+    const t = bouShiftTotals(r.data);
+    const d = new Date(r.shift_date + 'T00:00:00');
+
+    return `
+      <div class="hist-item" onclick="openBoutiqueHistoryDetail('${r.shift_date}')">
+        <div class="hd">
+          <div class="date">${d.toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long' })}</div>
+          <div class="sub">Ventes ${fmt(t.totalVentes)} F · Compté ${fmt(t.montantCompte)} F</div>
+        </div>
+        <div class="he ${t.ecart < 0 ? 'bad' : 'good'}">${t.ecart > 0 ? '+' : ''}${fmt(t.ecart)}</div>
+      </div>
+    `;
+  }).join('') || '<div class="empty">Aucune journée archivée pour l\u2019instant</div>';
+}
+
+function openBoutiqueHistoryDetail(dateStr){
+  const row = bouHistoryCache.find(r => r.shift_date === dateStr);
+  if(!row) return;
+
+  const d = row.data;
+  const t = bouShiftTotals(d);
+  const dObj = new Date(dateStr + 'T00:00:00');
+  const ok = t.ecart >= 0;
+
+  document.getElementById('bouDetailInfoBox').innerHTML = `
+    <div class="summary-line"><span>Station</span><span class="v">${escapeHtml(d.stationName || '—')}</span></div>
+    <div class="summary-line"><span>Hôtesse</span><span class="v">${escapeHtml(d.hotesseName || '—')}</span></div>
+    <div class="summary-line"><span>Signé par</span><span class="v" style="color:var(--good)">${escapeHtml(d.signature || '—')}</span></div>
+  `;
+
+  document.getElementById('bouDetailBox').innerHTML = `
+    <div class="situation-box ${ok ? 'ok' : 'bad'}">
+      <div class="tag">${dObj.toLocaleDateString('fr-FR', { weekday:'long', day:'numeric', month:'long', year:'numeric' })}</div>
+      <div class="amount">${t.ecart > 0 ? '+' : ''}${fmt(t.ecart)} F</div>
+      <div class="hint">Compté (${fmt(t.montantCompte)}) − Attendu (${fmt(t.attendu)})</div>
+    </div>
+  `;
+
+  document.getElementById('bouDetailRetraits').innerHTML = (d.retraits || []).map(v => `
+    <div class="summary-line"><span>${v.time}${v.note ? ' · ' + escapeHtml(v.note) : ''}</span><span class="v">-${fmt(v.montant)}</span></div>
+  `).join('') || '<div class="empty">Aucun retrait</div>';
+
+  document.getElementById('bouDetailDepots').innerHTML = (d.depots || []).map(v => `
+    <div class="summary-line"><span>${v.time}${v.note ? ' · ' + escapeHtml(v.note) : ''}</span><span class="v">+${fmt(v.montant)}</span></div>
+  `).join('') || '<div class="empty">Aucun dépôt</div>';
+
+  document.getElementById('bouDetailVentes').innerHTML = (d.ventes || []).map(v => `
+    <div class="summary-line"><span>${escapeHtml(v.productName)} × ${v.quantite}</span><span class="v">+${fmt(v.montant)}</span></div>
+  `).join('') || '<div class="empty">Aucune vente</div>';
+
+  document.getElementById('bouDetailFinal').innerHTML = `
+    <div class="summary-line"><span>Fonds de caisse départ</span><span class="v">${fmt(t.fondsCaisse)} F</span></div>
+    <div class="summary-line total"><span>Attendu en caisse</span><span class="v">${fmt(t.attendu)} F</span></div>
+    <div class="summary-line total"><span>Compté</span><span class="v">${fmt(t.montantCompte)} F</span></div>
+  `;
+
+  showBouStage('detail');
+}
+/* =========================================================
+   MA STATION — AFFICHAGE DU PLANNING MENSUEL
+   Première étape : consultation des plannings enregistrés.
+   Ne remplace pas le suivi actuel des pompistes.
+========================================================= */              

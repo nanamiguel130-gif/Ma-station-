@@ -4125,3 +4125,143 @@ function openBoutiqueHistoryDetail(dateStr){
    Première étape : consultation des plannings enregistrés.
    Ne remplace pas le suivi actuel des pompistes.
 ========================================================= */              
+
+function initShiftPlanningMonth() {
+  const input = document.getElementById('shiftPlanningMonth');
+  if (!input || input.value) return;
+
+  const now = new Date();
+  input.value =
+    now.getFullYear() + '-' +
+    String(now.getMonth() + 1).padStart(2, '0');
+}
+
+async function loadShiftPlanning() {
+  const monthInput = document.getElementById('shiftPlanningMonth');
+  const list = document.getElementById('shiftPlanningList');
+  const message = document.getElementById('shiftPlanningMessage');
+
+  if (!monthInput || !list || !message) return;
+
+  const month = monthInput.value;
+
+  if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+    message.textContent = 'Sélectionnez un mois valide.';
+    return;
+  }
+
+  // La session doit appartenir à un utilisateur connecté.
+  const { data: sessionData, error: sessionError } =
+    await sb.auth.getSession();
+
+  if (sessionError || !sessionData?.session?.user) {
+    message.textContent = 'Connectez-vous pour consulter le planning.';
+    return;
+  }
+
+  // Le profil doit contenir l'identifiant réel de la station.
+  const { data: profile, error: profileError } = await sb
+    .from('profiles')
+    .select('id, station_id, role, is_active')
+    .eq('id', sessionData.session.user.id)
+    .maybeSingle();
+
+  if (profileError || !profile || !profile.station_id) {
+    message.textContent =
+      'Station non identifiée dans votre profil. ' +
+      'Aucune donnée n’a été modifiée.';
+    return;
+  }
+
+  const allowedRoles = [
+    'gerant',
+    'chef_piste',
+    'superviseur',
+    'owner'
+  ];
+
+  const effectiveRole =
+    profile.platform_role === 'owner'
+      ? 'owner'
+      : String(profile.role || '').toLowerCase();
+
+  if (!allowedRoles.includes(effectiveRole)) {
+    message.textContent =
+      'Votre rôle ne permet pas de consulter ce planning.';
+    return;
+  }
+
+  if (profile.is_active === false) {
+    message.textContent = 'Ce compte est désactivé.';
+    return;
+  }
+
+  const monthStart = month + '-01';
+  const [year, monthNumber] = month.split('-').map(Number);
+  const nextMonthDate = new Date(year, monthNumber, 1);
+  const nextMonth =
+    nextMonthDate.getFullYear() + '-' +
+    String(nextMonthDate.getMonth() + 1).padStart(2, '0') +
+    '-01';
+
+  list.innerHTML = '<div class="empty">Chargement du planning…</div>';
+  message.textContent = '';
+
+  try {
+    const { data, error } = await sb
+      .from('shift_plans')
+      .select('id, month_start, status, published_at, created_at')
+      .eq('station_id', profile.station_id)
+      .gte('month_start', monthStart)
+      .lt('month_start', nextMonth)
+      .order('month_start', { ascending: true });
+
+    if (error) throw error;
+
+    if (!data || data.length === 0) {
+      list.innerHTML =
+        '<div class="empty">Aucun planning enregistré pour ce mois.</div>';
+      message.textContent =
+        'Consultation terminée. Aucun planning trouvé.';
+      return;
+    }
+
+    list.innerHTML = data.map(plan => {
+      const statusLabels = {
+        draft: 'Brouillon',
+        published: 'Publié',
+        closed: 'Clôturé'
+      };
+
+      const statusLabel =
+        statusLabels[plan.status] || 'Statut inconnu';
+
+      return `
+        <div class="list-item">
+          <span class="ic">🗓️</span>
+          <div class="info">
+            <div class="t">
+              Planning du ${escapeHtml(plan.month_start)}
+            </div>
+            <div class="s">
+              Statut : ${escapeHtml(statusLabel)}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    message.textContent =
+      data.length + ' planning(s) trouvé(s).';
+
+  } catch (error) {
+    console.error('Erreur de chargement du planning :', error);
+
+    list.innerHTML =
+      '<div class="empty">Impossible de charger le planning. ' +
+      'Vérifiez les droits Supabase et la connexion.</div>';
+
+    message.textContent =
+      'Erreur : ' + (error.message || 'chargement impossible');
+  }
+     }
